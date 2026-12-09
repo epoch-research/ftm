@@ -138,6 +138,11 @@ class SimulateTakeOff():
       disable_automation = None,
 
       n_labour_tasks = 100,
+
+      # Delay (in years) between training an AI and using it for software R&D
+      software_rnd_deployment_delay = None,
+      software_rnd_deployment_delay_start = None, # Year the delay comes into force (t_start if None)
+      software_rnd_deployment_delay_lags_software = None,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -147,6 +152,13 @@ class SimulateTakeOff():
     if disable_automation is None: disable_automation = get_option('disable_automation', False)
 
     if dynamic_t_end is None: dynamic_t_end = get_option('dynamic_t_end', False)
+
+    if software_rnd_deployment_delay is None:
+      software_rnd_deployment_delay = get_option('software_rnd_deployment_delay', 0)
+    if software_rnd_deployment_delay_start is None:
+      software_rnd_deployment_delay_start = get_option('software_rnd_deployment_delay_start', t_start)
+    if software_rnd_deployment_delay_lags_software is None:
+      software_rnd_deployment_delay_lags_software = get_option('software_rnd_deployment_delay_lags_software', True)
 
     if dynamic_t_end:
       # We'll compute it at the end of the simulation
@@ -170,6 +182,7 @@ class SimulateTakeOff():
     assert self.flop_gap_runtime >= 1
 
     assert self.hardware_delay >= 0
+    assert self.software_rnd_deployment_delay >= 0
 
     assert self.dynamic_t_end or self.t_start < self.t_end
     assert self.t_step > 0
@@ -243,6 +256,11 @@ class SimulateTakeOff():
 
     # Hardware delay is adjusted by timestep
     self.hardware_delay_idx = round(self.hardware_delay / self.t_step)
+
+    # So is the R&D deployment delay
+    self.software_rnd_deployment_delay_idx = round(self.software_rnd_deployment_delay / self.t_step)
+    self.software_rnd_deployment_delay_start_idx = \
+      max(0, self.time_to_index(self.software_rnd_deployment_delay_start))
 
     # Deactivate runtime training tradeoff
     if self.runtime_training_tradeoff <= 0 or np.isnan(self.runtime_training_tradeoff):
@@ -421,10 +439,13 @@ class SimulateTakeOff():
 
   def create_simulation_state_automation(self):
     self.state_def.biggest_training_run = self.state_var()
+    self.state_def.software_rnd_deployed_training_run = self.state_var()
+    self.state_def.software_rnd_deployed_software = self.state_var()
     self.state_def.automatable_tasks_goods_no_tradeoff = self.state_var(dtype=int)
     self.state_def.automatable_tasks_rnd_no_tradeoff = self.state_var(dtype=int)
     self.state_def.automatable_tasks_goods = self.state_var(dtype=int)
     self.state_def.automatable_tasks_rnd = self.state_var(dtype=int)
+    self.state_def.automatable_tasks_software_rnd = self.state_var(dtype=int)
     self.state_def.frac_automatable_tasks = self.state_var()
     self.state_def.frac_automatable_tasks_goods_no_tradeoff = self.state_var()
     self.state_def.frac_automatable_tasks_rnd_no_tradeoff = self.state_var()
@@ -432,6 +453,7 @@ class SimulateTakeOff():
     self.state_def.frac_automatable_tasks_rnd = self.state_var()
     self.state_def.task_compute_to_labour_ratio_goods = self.state_var((self.n_labour_tasks_goods+1,))
     self.state_def.task_compute_to_labour_ratio_rnd = self.state_var((self.n_labour_tasks_rnd+1,))
+    self.state_def.task_compute_to_labour_ratio_software_rnd = self.state_var((self.n_labour_tasks_rnd+1,))
     self.agi_year = None
     self.sub_agi_year = None
 
@@ -727,6 +749,14 @@ class SimulateTakeOff():
     self.biggest_training_run[t_idx] = \
       self.compute[t_idx] * self.frac_compute_training[t_idx]
 
+    # Software R&D can only use the AI trained `software_rnd_deployment_delay` years ago
+    deployed_idx = self.software_rnd_deployment_index(t_idx)
+    self.software_rnd_deployed_training_run[t_idx] = self.biggest_training_run[deployed_idx]
+    self.software_rnd_deployed_software[t_idx] = \
+      self.software[deployed_idx] \
+      if self.software_rnd_deployment_delay_lags_software \
+      else self.software[t_idx]
+
     # Update index of automatable tasks
     self.automatable_tasks_goods_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_goods < self.biggest_training_run[t_idx])
     self.automatable_tasks_rnd_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_rnd < self.biggest_training_run[t_idx])
@@ -744,6 +774,15 @@ class SimulateTakeOff():
       np.sum(
           self.automation_training_flops_rnd < \
           self.biggest_training_run[t_idx] \
+          * (self.runtime_training_max_tradeoff \
+          if self.runtime_training_tradeoff is not None \
+          else 1.)
+      )
+
+    self.automatable_tasks_software_rnd[t_idx] = \
+      np.sum(
+          self.automation_training_flops_rnd < \
+          self.software_rnd_deployed_training_run[t_idx] \
           * (self.runtime_training_max_tradeoff \
           if self.runtime_training_tradeoff is not None \
           else 1.)
@@ -787,6 +826,30 @@ class SimulateTakeOff():
       self.biggest_training_run[t_idx],
     )
     self.task_compute_to_labour_ratio_rnd[t_idx] = 1. / runtime_requirements_rnd
+
+    runtime_requirements_software_rnd = SimulateTakeOff.compute_runtime_requirements(
+      self.runtime_training_tradeoff,
+      self.automation_training_flops_rnd,
+      self.automation_runtime_flops_rnd,
+      self.software_rnd_deployed_training_run[t_idx],
+    )
+    self.task_compute_to_labour_ratio_software_rnd[t_idx] = 1. / runtime_requirements_software_rnd
+
+  def software_rnd_deployment_index(self, t_idx):
+    """ Index of the time step whose AI is the newest one software R&D can use
+        at t_idx. Once the delay comes into force, software R&D keeps the AI it
+        already had until a newer one clears the delay.
+    """
+    return min(
+      t_idx,
+      max(self.software_rnd_deployment_delay_start_idx, t_idx - self.software_rnd_deployment_delay_idx)
+    )
+
+  def software_rnd_compute(self, t_idx):
+    """ Compute available to software R&D, measured with the software of the
+        AI deployed for it instead of the latest one
+    """
+    return self.hardware[t_idx] * self.software_rnd_deployed_software[t_idx]
 
   @staticmethod
   def compute_runtime_requirements(runtime_training_tradeoff, automation_training_flops, automation_runtime_flops, biggest_training_run):
@@ -1057,7 +1120,7 @@ class SimulateTakeOff():
   
     # Compute software rnd production budgets
     self.labour_software_rnd[t_idx] = self.labour[t_idx] * self.frac_labour_software_rnd[t_idx]
-    self.compute_software_rnd[t_idx] = self.compute[t_idx] * self.frac_compute_software_rnd[t_idx]
+    self.compute_software_rnd[t_idx] = self.software_rnd_compute(t_idx) * self.frac_compute_software_rnd[t_idx]
     self.compute_software_rnd_experiments[t_idx] = self.hardware[t_idx] ** self.compute_software_rnd_experiments_efficiency
     
     # Initialize task weights to match the initial economy share ratio
@@ -1079,7 +1142,7 @@ class SimulateTakeOff():
           self.compute_software_rnd_experiments[0],
           no_automation_labour_task_input_rnd,
           no_automation_compute_task_input_rnd,
-          self.task_compute_to_labour_ratio_rnd[0][:],
+          self.task_compute_to_labour_ratio_software_rnd[0][:],
           self.research_experiments_substitution_software,
           self.labour_substitution_rnd,
           initial_experiment_to_cognitive_share_ratio_software_rnd,
@@ -1095,13 +1158,13 @@ class SimulateTakeOff():
           self.compute_software_rnd[t_idx],
           self.labour_task_weights_software_rnd,
           self.labour_substitution_rnd,
-          self.task_compute_to_labour_ratio_rnd[t_idx],
-          self.automatable_tasks_rnd[t_idx]
+          self.task_compute_to_labour_ratio_software_rnd[t_idx],
+          self.automatable_tasks_software_rnd[t_idx]
           )
 
     self.task_input_software_rnd[t_idx][:] = \
       self.labour_task_input_software_rnd[t_idx][:]  \
-      + self.task_compute_to_labour_ratio_rnd[t_idx] \
+      + self.task_compute_to_labour_ratio_software_rnd[t_idx] \
       * self.compute_task_input_software_rnd[t_idx][:]
     
     # Keep track of economy shares
@@ -1116,7 +1179,7 @@ class SimulateTakeOff():
             self.compute_task_input_software_rnd[t_idx],
             self.research_experiments_task_weights_software, \
             self.labour_task_weights_software_rnd,
-            self.task_compute_to_labour_ratio_rnd[t_idx],
+            self.task_compute_to_labour_ratio_software_rnd[t_idx],
             self.research_experiments_substitution_software,
             self.labour_substitution_rnd,
         )
@@ -1148,13 +1211,13 @@ class SimulateTakeOff():
           self.compute_software_rnd[t_idx],
           self.labour_task_weights_software_rnd,
           self.labour_substitution_rnd,
-          self.task_compute_to_labour_ratio_rnd[t_idx],
+          self.task_compute_to_labour_ratio_software_rnd[t_idx],
           AT=1
           )
 
     no_automation_task_input_software_rnd = \
       no_automation_labour_task_input_software_rnd[:]  \
-      + self.task_compute_to_labour_ratio_rnd[t_idx] \
+      + self.task_compute_to_labour_ratio_software_rnd[t_idx] \
       * no_automation_compute_task_input_software_rnd[:]
 
     no_automation_research_output = \

@@ -38,6 +38,12 @@ let ftm = {};
 
     rampup_trigger: 0.03,
     hardware_delay: 1,
+
+    // Delay (in years) between training an AI and using it for software R&D
+    software_rnd_deployment_delay: 0,
+    // software_rnd_deployment_delay_start: year the delay comes into force (t_start if missing)
+    software_rnd_deployment_delay_lags_software: true,
+
     compute_depreciation: 0.2,
     labour_growth: 0.01,
     tfp_growth: 0.01,
@@ -341,6 +347,10 @@ let ftm = {};
       consts.software_rnd.labour_substitution = consts.rnd.labour_substitution;
 
       consts.hardware_delay_idx = nj.even_round(consts.hardware_delay/consts.t_step);
+
+      let software_rnd_deployment_delay_start = consts.software_rnd_deployment_delay_start ?? consts.t_start;
+      consts.software_rnd_deployment_delay_idx = nj.even_round(consts.software_rnd_deployment_delay/consts.t_step);
+      consts.software_rnd_deployment_delay_start_idx = Math.max(0, nj.even_round((software_rnd_deployment_delay_start - consts.t_start)/consts.t_step));
 
       return consts;
     }
@@ -739,18 +749,30 @@ let ftm = {};
     // Task automation
     //
 
-    static automate_tasks(state, consts) {
+    static automate_tasks(state, consts, states) {
       state.biggest_training_run = state.compute * state.frac_compute.training.v;
 
-      let _update_automatable_tasks = (s, p, category) => {
-        s.task_compute_to_labour_ratio = this.get_task_compute_to_labour_ratio(p.automation_runtime_flops, p.automation_training_flops, state.biggest_training_run, consts, category);
-        s.automatable_tasks = nj.count_true(nj.lt(p.automation_training_flops, nj.mult(state.biggest_training_run, consts.runtime_training_max_tradeoff)));
+      // Software R&D can only use the AI trained `software_rnd_deployment_delay` years ago
+      let deployed_state = states[this.get_software_rnd_deployment_index(state.t_idx, consts)];
+      state.software_rnd_deployed_training_run = deployed_state.biggest_training_run;
+      state.software_rnd_deployed_software = consts.software_rnd_deployment_delay_lags_software ? deployed_state.software.v : state.software.v;
+
+      let _update_automatable_tasks = (s, p, category, training_run) => {
+        s.task_compute_to_labour_ratio = this.get_task_compute_to_labour_ratio(p.automation_runtime_flops, p.automation_training_flops, training_run, consts, category);
+        s.automatable_tasks = nj.count_true(nj.lt(p.automation_training_flops, nj.mult(training_run, consts.runtime_training_max_tradeoff)));
       }
 
-      _update_automatable_tasks(state.goods, consts.goods, 'goods');
-      _update_automatable_tasks(state.rnd, consts.rnd, 'rnd');
+      _update_automatable_tasks(state.goods, consts.goods, 'goods', state.biggest_training_run);
+      _update_automatable_tasks(state.rnd, consts.rnd, 'rnd', state.biggest_training_run);
       state.hardware_rnd.task_compute_to_labour_ratio = state.rnd.task_compute_to_labour_ratio; // TODO hack
-      state.software_rnd.task_compute_to_labour_ratio = state.rnd.task_compute_to_labour_ratio; // TODO hack
+      state.software_rnd.task_compute_to_labour_ratio = this.get_task_compute_to_labour_ratio(consts.rnd.automation_runtime_flops, consts.rnd.automation_training_flops, state.software_rnd_deployed_training_run, consts, 'rnd');
+    }
+
+    static get_software_rnd_deployment_index(t_idx, consts) {
+      // Index of the time step whose AI is the newest one software R&D can use
+      // at t_idx. Once the delay comes into force, software R&D keeps the AI it
+      // already had until a newer one clears the delay.
+      return Math.min(t_idx, Math.max(consts.software_rnd_deployment_delay_start_idx, t_idx - consts.software_rnd_deployment_delay_idx));
     }
 
     static get_task_compute_to_labour_ratio(automation_runtime_flops, automation_training_flops, biggest_training_run, consts, category) {
@@ -779,22 +801,27 @@ let ftm = {};
       if (capital == null) capital = state.capital * state.frac_capital[item].v;
       state[item].capital = capital;
       state[item].labour  = state.labour  * state.frac_labour[item].v;
-      state[item].compute = state.compute * state.frac_compute[item].v;
+      // Software R&D uses the AI deployed for it instead of the latest one, and its compute is measured with that AI's software
+      let delayed = (item == 'software_rnd');
+      let compute = delayed ? state.hardware * state.software_rnd_deployed_software : state.compute;
+      let training_run = delayed ? state.software_rnd_deployed_training_run : state.biggest_training_run;
+      state[item].compute = compute * state.frac_compute[item].v;
 
-      state[category].at = this.get_automatable_task_count(state, consts, category) + 1;
+      state[item].at = this.get_automatable_task_count(state, consts, category, true, training_run) + 1;
+      if (!delayed) state[category].at = state[item].at;
 
       let r = this.solve_allocation(
         state[item].labour,
         state[item].compute,
         consts[item].labour_task_weights,
         consts[category].labour_substitution,
-        state[category].task_compute_to_labour_ratio,
-        state[category].at,
+        state[item].task_compute_to_labour_ratio,
+        state[item].at,
       );
       state[item].labour_task_input = r.labour;
       state[item].compute_task_input = r.compute;
 
-      state[item].task_input = nj.add(state[item].labour_task_input, nj.mult(state[category].task_compute_to_labour_ratio, state[item].compute_task_input));
+      state[item].task_input = nj.add(state[item].labour_task_input, nj.mult(state[item].task_compute_to_labour_ratio, state[item].compute_task_input));
 
       // Cognitive outputs
       let cognitive_output = this.ces_production_function(
@@ -1087,10 +1114,10 @@ let ftm = {};
       return this.get_automatable_task_count(state, consts, category, with_tradeoff) / consts[category].n_labour_tasks;
     }
 
-    static get_automatable_task_count(state, consts, category, with_tradeoff=true) {
+    static get_automatable_task_count(state, consts, category, with_tradeoff=true, training_run=state.biggest_training_run) {
       // -1 to account for the initial task
       return nj.count_true(
-        nj.lt(consts[category].automation_training_flops, state.biggest_training_run * (with_tradeoff ? consts.runtime_training_max_tradeoff : 1))
+        nj.lt(consts[category].automation_training_flops, training_run * (with_tradeoff ? consts.runtime_training_max_tradeoff : 1))
       ) - 1;
     }
 

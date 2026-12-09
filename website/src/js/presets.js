@@ -17,3 +17,8 @@ let timelines_analysis_presets = {
   'Medium training requirements <br> (1e36 FLOP for AGI)': med_timelines_best_guess,
   'High training requirements <br> (1e42 FLOP for AGI)'  : long_timelines_best_guess,
 }
+
+// The software R&D deployment delay isn't in the parameter spreadsheet. No preset includes it.
+for (let params of [best_guess_parameters, ...Object.values(presets), ...Object.values(timelines_analysis_presets)]) {
+  params['software_rnd_deployment_delay'] = 0;
+}

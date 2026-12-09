@@ -18,3 +18,7 @@ Instructions to execute the model:
 - Run `poetry run python -m ftm.analysis.timelines_report -w YOUR_SHEET_URL` to run nine scenarios corresponding to the conservative, best_guess and aggresive choices, conditioned on short, best_guess and long AI timelines 
     - The full_automation_requirement and flop_gap parameters are governed by the sheet Guess FLOP gap and timelines
 - Run `poetry run python -m ftm.analysis.megareport -w YOUR_SHEET_URL` to run the three previous analysis at once
+
+To model a delay between training an AI and using it for software R&D, set `software_rnd_deployment_delay` (in years) in `local_config.yml`, or pass it to `SimulateTakeOff`. Two optional settings go with it:
+- `software_rnd_deployment_delay_start`: the year the delay comes into force (the start of the simulation by default)
+- `software_rnd_deployment_delay_lags_software`: set it to `false` to delay only which tasks software R&D can automate, and let it run the delayed AI with the latest software (algorithmic efficiency)
