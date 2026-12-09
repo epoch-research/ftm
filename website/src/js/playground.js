@@ -719,6 +719,7 @@ let variable_names = {"period": "Period", "year": "Year", "biggest_training_run"
 
 parameter_meanings['t_step'] = 'Duration of each simulation step in years';
 parameter_meanings['t_end'] = 'When to stop the simulation';
+parameter_meanings['rnd_deployment_delay'] = 'Years between training an AI and using it for hardware and software R&D. R&D can only automate the tasks that the delayed AI can perform, and its compute is measured with the software of that AI. The production of goods and services is unaffected. Rounded to a whole number of simulation steps.';
 
 for (let k of Object.keys(variable_names)) {
   variable_names[`${k} growth rate`] = `${variable_names[k]} growth rate`;

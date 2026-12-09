@@ -138,6 +138,11 @@ class SimulateTakeOff():
       disable_automation = None,
 
       n_labour_tasks = 100,
+
+      # Delay (in years) between training an AI and using it for R&D
+      rnd_deployment_delay = None,
+      rnd_deployment_delay_start = None, # Year the delay comes into force (t_start if None)
+      rnd_deployment_delay_lags_software = None,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -147,6 +152,13 @@ class SimulateTakeOff():
     if disable_automation is None: disable_automation = get_option('disable_automation', False)
 
     if dynamic_t_end is None: dynamic_t_end = get_option('dynamic_t_end', False)
+
+    if rnd_deployment_delay is None:
+      rnd_deployment_delay = get_option('rnd_deployment_delay', 0)
+    if rnd_deployment_delay_start is None:
+      rnd_deployment_delay_start = get_option('rnd_deployment_delay_start', t_start)
+    if rnd_deployment_delay_lags_software is None:
+      rnd_deployment_delay_lags_software = get_option('rnd_deployment_delay_lags_software', True)
 
     if dynamic_t_end:
       # We'll compute it at the end of the simulation
@@ -170,6 +182,7 @@ class SimulateTakeOff():
     assert self.flop_gap_runtime >= 1
 
     assert self.hardware_delay >= 0
+    assert self.rnd_deployment_delay >= 0
 
     assert self.dynamic_t_end or self.t_start < self.t_end
     assert self.t_step > 0
@@ -243,6 +256,11 @@ class SimulateTakeOff():
 
     # Hardware delay is adjusted by timestep
     self.hardware_delay_idx = round(self.hardware_delay / self.t_step)
+
+    # So is the R&D deployment delay
+    self.rnd_deployment_delay_idx = round(self.rnd_deployment_delay / self.t_step)
+    self.rnd_deployment_delay_start_idx = \
+      max(0, self.time_to_index(self.rnd_deployment_delay_start))
 
     # Deactivate runtime training tradeoff
     if self.runtime_training_tradeoff <= 0 or np.isnan(self.runtime_training_tradeoff):
@@ -421,6 +439,8 @@ class SimulateTakeOff():
 
   def create_simulation_state_automation(self):
     self.state_def.biggest_training_run = self.state_var()
+    self.state_def.rnd_deployed_training_run = self.state_var()
+    self.state_def.rnd_deployed_software = self.state_var()
     self.state_def.automatable_tasks_goods_no_tradeoff = self.state_var(dtype=int)
     self.state_def.automatable_tasks_rnd_no_tradeoff = self.state_var(dtype=int)
     self.state_def.automatable_tasks_goods = self.state_var(dtype=int)
@@ -727,9 +747,17 @@ class SimulateTakeOff():
     self.biggest_training_run[t_idx] = \
       self.compute[t_idx] * self.frac_compute_training[t_idx]
 
+    # R&D can only use the AI trained `rnd_deployment_delay` years ago
+    deployed_idx = self.rnd_deployment_index(t_idx)
+    self.rnd_deployed_training_run[t_idx] = self.biggest_training_run[deployed_idx]
+    self.rnd_deployed_software[t_idx] = \
+      self.software[deployed_idx] \
+      if self.rnd_deployment_delay_lags_software \
+      else self.software[t_idx]
+
     # Update index of automatable tasks
     self.automatable_tasks_goods_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_goods < self.biggest_training_run[t_idx])
-    self.automatable_tasks_rnd_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_rnd < self.biggest_training_run[t_idx])
+    self.automatable_tasks_rnd_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_rnd < self.rnd_deployed_training_run[t_idx])
 
     self.automatable_tasks_goods[t_idx] = \
       np.sum(
@@ -743,7 +771,7 @@ class SimulateTakeOff():
     self.automatable_tasks_rnd[t_idx] = \
       np.sum(
           self.automation_training_flops_rnd < \
-          self.biggest_training_run[t_idx] \
+          self.rnd_deployed_training_run[t_idx] \
           * (self.runtime_training_max_tradeoff \
           if self.runtime_training_tradeoff is not None \
           else 1.)
@@ -784,9 +812,25 @@ class SimulateTakeOff():
       self.runtime_training_tradeoff,
       self.automation_training_flops_rnd,
       self.automation_runtime_flops_rnd,
-      self.biggest_training_run[t_idx],
+      self.rnd_deployed_training_run[t_idx],
     )
     self.task_compute_to_labour_ratio_rnd[t_idx] = 1. / runtime_requirements_rnd
+
+  def rnd_deployment_index(self, t_idx):
+    """ Index of the time step whose AI is the newest one R&D can use at t_idx.
+        Once the delay comes into force, R&D keeps the AI it already had until
+        a newer one clears the delay.
+    """
+    return min(
+      t_idx,
+      max(self.rnd_deployment_delay_start_idx, t_idx - self.rnd_deployment_delay_idx)
+    )
+
+  def rnd_compute(self, t_idx):
+    """ Compute available to R&D, measured with the software of the AI
+        deployed for R&D instead of the latest one
+    """
+    return self.hardware[t_idx] * self.rnd_deployed_software[t_idx]
 
   @staticmethod
   def compute_runtime_requirements(runtime_training_tradeoff, automation_training_flops, automation_runtime_flops, biggest_training_run):
@@ -933,7 +977,7 @@ class SimulateTakeOff():
     # Compute hardware rnd production budgets
     self.capital_hardware_rnd[t_idx] = self.capital[t_idx] * self.frac_capital_hardware_rnd[t_idx]
     self.labour_hardware_rnd[t_idx] = self.labour[t_idx] * self.frac_labour_hardware_rnd[t_idx]
-    self.compute_hardware_rnd[t_idx] = self.compute[t_idx] * self.frac_compute_hardware_rnd[t_idx]
+    self.compute_hardware_rnd[t_idx] = self.rnd_compute(t_idx) * self.frac_compute_hardware_rnd[t_idx]
 
     # Initialize task weights to match the initial economy share ratio
     if t_idx == 0:
@@ -1057,7 +1101,7 @@ class SimulateTakeOff():
   
     # Compute software rnd production budgets
     self.labour_software_rnd[t_idx] = self.labour[t_idx] * self.frac_labour_software_rnd[t_idx]
-    self.compute_software_rnd[t_idx] = self.compute[t_idx] * self.frac_compute_software_rnd[t_idx]
+    self.compute_software_rnd[t_idx] = self.rnd_compute(t_idx) * self.frac_compute_software_rnd[t_idx]
     self.compute_software_rnd_experiments[t_idx] = self.hardware[t_idx] ** self.compute_software_rnd_experiments_efficiency
     
     # Initialize task weights to match the initial economy share ratio

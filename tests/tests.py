@@ -150,6 +150,50 @@ class TestSimulateTakeoff(unittest.TestCase):
     )
     
   
+  def test_rnd_deployment_delay(self):
+    def simulate(**kwargs):
+      model = SimulateTakeOff(**self.parameters, **kwargs)
+      model.run_simulation()
+      return model
+
+    baseline = simulate()
+
+    # No delay leaves the model untouched
+    no_delay = simulate(rnd_deployment_delay=0)
+    self.assertTrue(np.array_equal(baseline.software, no_delay.software))
+    self.assertTrue(np.array_equal(baseline.gwp, no_delay.gwp))
+
+    # R&D uses the AI trained one year ago
+    delayed = simulate(rnd_deployment_delay=1)
+    delay_idx = delayed.rnd_deployment_delay_idx
+    self.assertEqual(delay_idx, round(1/delayed.t_step))
+    self.assertTrue(np.array_equal(
+      delayed.rnd_deployed_training_run[delay_idx:],
+      delayed.biggest_training_run[:-delay_idx]
+    ))
+    self.assertTrue(np.array_equal(
+      delayed.rnd_deployed_software[delay_idx:],
+      delayed.software[:-delay_idx]
+    ))
+    self.assertTrue(np.all(delayed.software <= baseline.software))
+    self.assertGreater(
+      delayed.timeline_metrics['automation_rnd_100%'],
+      baseline.timeline_metrics['automation_rnd_100%'] + 1
+    )
+
+    # Before the delay comes into force nothing changes, and afterwards R&D
+    # never goes back to an older AI
+    start = 2030
+    late = simulate(rnd_deployment_delay=1, rnd_deployment_delay_start=start)
+    start_idx = late.time_to_index(start)
+    self.assertTrue(np.array_equal(baseline.software[:start_idx+1], late.software[:start_idx+1]))
+    self.assertTrue(np.all(np.diff(late.rnd_deployed_training_run) >= 0.))
+
+    # The delay can be restricted to the tasks R&D can automate
+    tasks_only = simulate(rnd_deployment_delay=1, rnd_deployment_delay_lags_software=False)
+    self.assertTrue(np.array_equal(tasks_only.rnd_deployed_software, tasks_only.software))
+    self.assertTrue(np.all(tasks_only.software >= delayed.software))
+
   # def test_rnd_progress(self):
   #   model = SimulateTakeOff()
 
