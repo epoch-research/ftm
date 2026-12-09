@@ -36,9 +36,9 @@ let bridge = {}
 
     'rnd_parallelization_penalty':                         'rnd.parallelization_penalty',
     'hardware_delay':                                      'hardware_delay',
-    'rnd_deployment_delay':                                'rnd_deployment_delay',
-    'rnd_deployment_delay_start':                          'rnd_deployment_delay_start',
-    'rnd_deployment_delay_lags_software':                  'rnd_deployment_delay_lags_software',
+    'software_rnd_deployment_delay':                                'software_rnd_deployment_delay',
+    'software_rnd_deployment_delay_start':                          'software_rnd_deployment_delay_start',
+    'software_rnd_deployment_delay_lags_software':                  'software_rnd_deployment_delay_lags_software',
 
     'frac_capital_hardware_rnd_growth':                    'frac_capital.hardware_rnd.growth',
     'frac_labour_hardware_rnd_growth':                     'frac_labour.hardware_rnd.growth',
@@ -139,8 +139,8 @@ let bridge = {}
     'tfp_goods':                          'goods.tfp',
     'tfp_rnd':                            'rnd.tfp',
     'biggest_training_run':               'biggest_training_run',
-    'rnd_deployed_training_run':          'rnd_deployed_training_run',
-    'rnd_deployed_software':              'rnd_deployed_software',
+    'software_rnd_deployed_training_run':          'software_rnd_deployed_training_run',
+    'software_rnd_deployed_software':              'software_rnd_deployed_software',
     'automatable_tasks_goods':            'goods.automatable_tasks',
     'automatable_tasks_rnd':              'rnd.automatable_tasks',
     'money_spent_training':               'money_spent_training',
